@@ -20,7 +20,8 @@ An enhanced, interactive, and multilingual terminal wrapper for `lsblk` on Linux
 Clone the repository and run the installer script:
 
 ```bash
-git clone [https://github.com/CyberMan571/lsblk_plus.git](https://github.com/CyberMan571/lsblk_plus.git)
+git clone https://github.com/CyberMan571/lsblk_plus.git
 cd lsblk_plus
 chmod +x install.sh lsblk_plus
 sudo ./install.sh
+```
