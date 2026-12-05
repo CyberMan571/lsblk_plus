@@ -1,0 +1,1389 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# lsblk_plus - Enhanced, Numbered, Aligned & Interactive lsblk (Multi-Language)
+# ==============================================================================
+SCRIPT_NAME="$(basename "$0")"
+SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+
+# ==============================================================================
+# I18N / LOCALE LOADER (Default: en | Override: LSBLK_PLUS_LANG or --lang)
+# ==============================================================================
+APP_LANG="${LSBLK_PLUS_LANG:-en}"
+
+# Pre-scan --lang so help, lists, and early errors respect the chosen language
+_args=("$@")
+for (( _i=0; _i<${#_args[@]}; _i++ )); do
+    if [[ "${_args[$_i]}" == "--lang" || "${_args[$_i]}" == "-L" ]]; then
+        if (( _i + 1 < ${#_args[@]} )); then
+            APP_LANG="${_args[$((_i + 1))]}"
+        fi
+    elif [[ "${_args[$_i]}" == --lang=* ]]; then
+        APP_LANG="${_args[$_i]#--lang=}"
+    fi
+done
+unset _args _i
+
+find_locales_dir() {
+    local candidates=(
+        "${SCRIPT_DIR}/locales"
+        "${XDG_DATA_HOME:-$HOME/.local/share}/lsblk_plus/locales"
+        "/usr/local/share/lsblk_plus/locales"
+        "/usr/share/lsblk_plus/locales"
+    )
+    for dir in "${candidates[@]}"; do
+        if [[ -d "$dir" && -f "${dir}/en.lang" ]]; then
+            echo "$dir"
+            return 0
+        fi
+    done
+    return 1
+}
+
+load_builtin_en_defaults() {
+    MSG_LANG_NAME="English"
+    MSG_COL_LIST_TITLE="=== lsblk_plus Supported Columns (-H) ==="
+    MSG_MAJ_LIST_TITLE="=== lsblk_plus Common Major Numbers (-li / -I) ==="
+    MSG_HELP_TITLE="=== %s Help ==="
+    MSG_MAJ_8="sd (SCSI / SATA / USB Disks)"
+    MSG_MAJ_259="nvme (NVMe Block Devices)"
+    MSG_MAJ_179="mmcblk (SD / eMMC Cards)"
+    MSG_MAJ_254="dm (Device Mapper / LVM / LUKS / Ventoy virtual blocks)"
+    MSG_MAJ_7="loop (Loopback Devices / ISO mounts)"
+    MSG_MAJ_11="sr (CD / DVD-ROM Devices)"
+    MSG_MAJ_252="zram/vda (KVM/QEMU VirtIO Disks & ZRAM)"
+    MSG_MAJ_1="ram (RAM Disks)"
+    MSG_MAJ_9="md (Software RAID Devices)"
+    MSG_HELP_USAGE="Usage:"
+    MSG_HELP_USAGE_LINE="  %s [options] [device...]"
+    MSG_HELP_COLS="Columns & Presets:"
+    MSG_HELP_COLS_H="  -H, -lo, --list-columns"
+    MSG_HELP_COLS_H_DESC="      List supported lsblk columns with numbers."
+    MSG_HELP_COLS_O="  -o <list>"
+    MSG_HELP_COLS_O_DESC="      Select columns by number or official column name."
+    MSG_HELP_COLS_PRESET="  --preset <fs|hw|part|all>"
+    MSG_HELP_COLS_PRESET_DESC="      Built-in column presets:"
+    MSG_HELP_COLS_JSON="  -J, --json"
+    MSG_HELP_COLS_JSON_DESC="      Output raw JSON (disables table/TUI formatting)."
+    MSG_HELP_FILTER="Filtering & Summary:"
+    MSG_HELP_MAJ_LI="  -li, --list-majors"
+    MSG_HELP_MAJ_LI_DESC="      List common major device numbers."
+    MSG_HELP_MAJ_I="  -I <list>"
+    MSG_HELP_MAJ_I_DESC="      Filter by major number or list index."
+    MSG_HELP_FIND="  -F, --find <pattern>"
+    MSG_HELP_FIND_DESC="      Filter matching disk groups while preserving tree hierarchy."
+    MSG_HELP_COMPACT="  -C, --compact"
+    MSG_HELP_COMPACT_DESC="      Automatically hide columns that are empty across all rows."
+    MSG_HELP_SUMMARY="  --summary"
+    MSG_HELP_SUMMARY_DESC="      Show total disks, capacity, and mounted devices at the bottom."
+    MSG_HELP_VIEW="Alignment & Display:"
+    MSG_HELP_VIEW_DEF="  Default:"
+    MSG_HELP_VIEW_DEF_DESC="      Columns align to full content width with blank rows between top-level disk groups."
+    MSG_HELP_GRID="  -g, --grid"
+    MSG_HELP_GRID_DESC="      Box-drawn table view with column dividers (│), header rule (─┼─), and (-) empty cells."
+    MSG_HELP_GAP="  --gap <N>"
+    MSG_HELP_GAP_DESC="      Blank rows between top-level disk groups in Normal & Grid views (default: 1, 0 = none)."
+    MSG_HELP_COLOR="  -c, --color"
+    MSG_HELP_COLOR_DESC="      Colorize rows by device type and mount status (enabled by default in TUI)."
+    MSG_HELP_LANG="Language & Diagnostics:"
+    MSG_HELP_LANG_OPT="  -L, --lang <en|tr|jp|cn|ko>"
+    MSG_HELP_LANG_DESC="      Set interface language (default: en, or LSBLK_PLUS_LANG env var)."
+    MSG_HELP_DEPS_OPT="  --check-deps, --deps"
+    MSG_HELP_DEPS_DESC="      Check required and optional third-party tools."
+    MSG_HELP_PAGER="Pager & Interactive Mode:"
+    MSG_HELP_PAGER_OPT="  -p, --pager [tui|most|less|none]"
+    MSG_HELP_PAGER_TUI="      tui  : Interactive full-row highlight & dark active-column cursor (default)."
+    MSG_HELP_PAGER_MOST="      most : Horizontal scrolling with most."
+    MSG_HELP_PAGER_LESS="      less : Color-aware horizontal scrolling with less -SRFX."
+    MSG_HELP_PAGER_NONE="      none : Print directly without a pager."
+    MSG_HELP_TUI_KEYS="  TUI Shortcuts:"
+    MSG_HELP_KEY_UD="      ↑/↓ or j/k     : Select row (full-row highlight)"
+    MSG_HELP_KEY_LR="      ←/→ or h/l     : Column cursor (dark active column/cell + horizontal scroll)"
+    MSG_HELP_KEY_PG="      PgUp/PgDn      : Page up/down"
+    MSG_HELP_KEY_HE="      Home/End       : First/last row"
+    MSG_HELP_KEY_FIND="      /              : Live search (empty + Enter = clear)"
+    MSG_HELP_KEY_GRID="      g              : Toggle Grid / Normal view"
+    MSG_HELP_KEY_COMP="      b              : Toggle hide/show empty columns (compact)"
+    MSG_HELP_KEY_COL="      r              : Toggle row colors"
+    MSG_HELP_KEY_CP_CELL="      c              : Copy active column/cell to clipboard"
+    MSG_HELP_KEY_CP_ROW="      C (Shift+c)    : Copy entire selected row to clipboard"
+    MSG_HELP_KEY_GAP="      + / -          : Increase/decrease group spacing"
+    MSG_HELP_KEY_QUIT="      q or Esc       : Quit"
+    MSG_HELP_ORIG="Native lsblk Options:"
+    MSG_HELP_ORIG_DESC="  All other flags and device paths are passed directly to lsblk."
+    MSG_HELP_EXAMPLES="Examples:"
+    MSG_ERR_PREFIX="[Error]"
+    MSG_WARN_PREFIX="[Warning]"
+    MSG_INFO_PREFIX="[Info]"
+    MSG_ERR_INVALID_COL="Invalid column number: %s (must be 1-%s)"
+    MSG_ERR_INVALID_MAJ="Invalid major/index: %s"
+    MSG_ERR_GAP_REQ="--gap requires a non-negative integer."
+    MSG_ERR_PRESET_REQ="--preset requires one of: fs, hw, part, all."
+    MSG_ERR_PRESET_INV="Invalid preset: %s (fs, hw, part, all)"
+    MSG_ERR_FIND_REQ="-F / --find requires a search pattern."
+    MSG_ERR_LANG_REQ="--lang requires a language code (en, tr, jp, cn, ko)."
+    MSG_ERR_LANG_INV="Unsupported language: %s (available: en, tr, jp, cn, ko)"
+    MSG_ERR_PAGER_INV="Invalid pager: %s"
+    MSG_ERR_PAGER_VALS="Valid values: tui, most, less, none"
+    MSG_ERR_O_REQ="-o requires at least one column number or name."
+    MSG_ERR_I_REQ="-I requires a major number list."
+    MSG_WARN_NO_MOST="most not found, falling back to less."
+    MSG_WARN_NO_CURSES="Python curses module not found, falling back to less."
+    MSG_NO_MATCH="No block device matched \"%s\"."
+    MSG_SUMMARY_FMT="Summary: {disks} disk(s) | Total capacity: {cap} | Mounted: {mnt}"
+    MSG_TUI_SEARCH_PROMPT="Search (empty = clear filter): "
+    MSG_TUI_NO_MATCH="No device matched \"{pat}\". Press / then Enter to clear."
+    MSG_TUI_MODE_GRID="GRID"
+    MSG_TUI_MODE_NORMAL="NORMAL"
+    MSG_TUI_STATUS_RIGHT="Col {cur}/{total} | Mode: {mode} | Gap: {gap}"
+    MSG_TUI_KEYS_BAR=" ↑↓:Row  ←→:Col  /:Find  g:Grid  b:Compact  r:Color  c:CopyCell  C:CopyRow  +/-:Gap  q:Quit "
+    MSG_TUI_FILTER_TAG=" Filter:\"{pat}\" |"
+    MSG_TUI_COPIED_CELL="Copied cell ({tool}): {val}"
+    MSG_TUI_COPIED_ROW="Copied full row ({tool})"
+    MSG_TUI_COPY_FAIL="Clipboard copy failed"
+    MSG_TUI_CELL_EMPTY="Cell {col} is empty"
+    MSG_DEPS_TITLE="=== lsblk_plus Dependency Check ==="
+    MSG_DEPS_REQUIRED="Required:"
+    MSG_DEPS_OPTIONAL="Optional (Enhanced Features):"
+    MSG_DEPS_OK="INSTALLED"
+    MSG_DEPS_MISSING="MISSING"
+    MSG_DEPS_ROLE_LSBLK="Core block device listing (util-linux)"
+    MSG_DEPS_ROLE_PYTHON="Aligned Normal/Grid engine, --compact, --find, --summary"
+    MSG_DEPS_ROLE_CURSES="Interactive TUI mode (full-row & dark-column cursor)"
+    MSG_DEPS_ROLE_MOST="Horizontal pager (-p most)"
+    MSG_DEPS_ROLE_LESS="Color horizontal pager (-p less)"
+    MSG_DEPS_ROLE_WLCOPY="Wayland clipboard support (TUI c / C copy)"
+    MSG_DEPS_ROLE_XCLIP="X11 clipboard support (TUI c / C copy)"
+    MSG_DEPS_ROLE_XSEL="X11 clipboard fallback (TUI c / C copy)"
+    MSG_DEPS_ALL_REQ_OK="All required dependencies are satisfied."
+    MSG_DEPS_REQ_FAIL="One or more required dependencies are missing."
+}
+
+load_locale() {
+    load_builtin_en_defaults
+    LOCALES_DIR="$(find_locales_dir 2>/dev/null || true)"
+
+    case "$APP_LANG" in
+        ja|ja_JP*) APP_LANG="jp" ;;
+        zh|zh_CN*) APP_LANG="cn" ;;
+        kr|ko_KR*) APP_LANG="ko" ;;
+        tr_TR*)    APP_LANG="tr" ;;
+        en_*)      APP_LANG="en" ;;
+    esac
+
+    if [[ "$APP_LANG" != "en" ]] && [[ -z "$LOCALES_DIR" || ! -f "${LOCALES_DIR}/${APP_LANG}.lang" ]]; then
+        printf '\033[1;31m%s\033[0m ' "$MSG_ERR_PREFIX" >&2
+        printf "$MSG_ERR_LANG_INV\n" "$APP_LANG" >&2
+        exit 1
+    fi
+
+    if [[ -n "$LOCALES_DIR" ]]; then
+        [[ -f "${LOCALES_DIR}/en.lang" ]] && source "${LOCALES_DIR}/en.lang"
+        if [[ "$APP_LANG" != "en" && -f "${LOCALES_DIR}/${APP_LANG}.lang" ]]; then
+            source "${LOCALES_DIR}/${APP_LANG}.lang"
+        fi
+    fi
+
+    # Export UI strings needed by the embedded Python engine
+    export MSG_INFO_PREFIX MSG_NO_MATCH MSG_SUMMARY_FMT \
+           MSG_TUI_SEARCH_PROMPT MSG_TUI_NO_MATCH MSG_TUI_MODE_GRID \
+           MSG_TUI_MODE_NORMAL MSG_TUI_STATUS_RIGHT MSG_TUI_KEYS_BAR \
+           MSG_TUI_FILTER_TAG MSG_TUI_COPIED_CELL MSG_TUI_COPIED_ROW \
+           MSG_TUI_COPY_FAIL MSG_TUI_CELL_EMPTY
+}
+
+load_locale
+
+# ==============================================================================
+# DEPENDENCY CHECK (--check-deps / --deps)
+# ==============================================================================
+check_deps() {
+    local req_missing=0
+
+    print_dep_row() {
+        local name="$1"
+        local found="$2"
+        local detail="$3"
+        local role="$4"
+        if (( found == 1 )); then
+            printf "  \033[1;32m[%-9s]\033[0m %-15s : %s (%s)\n" "$MSG_DEPS_OK" "$name" "$role" "$detail"
+        else
+            printf "  \033[1;31m[%-9s]\033[0m %-15s : %s\n" "$MSG_DEPS_MISSING" "$name" "$role"
+        fi
+    }
+
+    echo -e "\n\033[1;36m${MSG_DEPS_TITLE}\033[0m\n"
+    echo -e "\033[1m${MSG_DEPS_REQUIRED}\033[0m"
+    if command -v lsblk >/dev/null 2>&1; then
+        print_dep_row "lsblk" 1 "$(command -v lsblk)" "$MSG_DEPS_ROLE_LSBLK"
+    else
+        print_dep_row "lsblk" 0 "" "$MSG_DEPS_ROLE_LSBLK"
+        req_missing=1
+    fi
+
+    echo
+    echo -e "\033[1m${MSG_DEPS_OPTIONAL}\033[0m"
+    if command -v python3 >/dev/null 2>&1; then
+        print_dep_row "python3" 1 "$(command -v python3)" "$MSG_DEPS_ROLE_PYTHON"
+        if python3 -c 'import curses' >/dev/null 2>&1; then
+            print_dep_row "python3-curses" 1 "stdlib" "$MSG_DEPS_ROLE_CURSES"
+        else
+            print_dep_row "python3-curses" 0 "" "$MSG_DEPS_ROLE_CURSES"
+        fi
+    else
+        print_dep_row "python3" 0 "" "$MSG_DEPS_ROLE_PYTHON"
+        print_dep_row "python3-curses" 0 "" "$MSG_DEPS_ROLE_CURSES"
+    fi
+
+    for tool_spec in "most:$MSG_DEPS_ROLE_MOST" "less:$MSG_DEPS_ROLE_LESS" "wl-copy:$MSG_DEPS_ROLE_WLCOPY" "xclip:$MSG_DEPS_ROLE_XCLIP" "xsel:$MSG_DEPS_ROLE_XSEL"; do
+        local t_name="${tool_spec%%:*}"
+        local t_role="${tool_spec#*:}"
+        if command -v "$t_name" >/dev/null 2>&1; then
+            print_dep_row "$t_name" 1 "$(command -v "$t_name")" "$t_role"
+        else
+            print_dep_row "$t_name" 0 "" "$t_role"
+        fi
+    done
+
+    echo
+    if (( req_missing == 0 )); then
+        echo -e "\033[1;32m${MSG_DEPS_ALL_REQ_OK}\033[0m\n"
+        return 0
+    else
+        echo -e "\033[1;31m${MSG_DEPS_REQ_FAIL}\033[0m\n" >&2
+        return 1
+    fi
+}
+
+# ==============================================================================
+# COLUMNS & MAJORS
+# ==============================================================================
+load_columns() {
+    COLUMNS=()
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        local trimmed="${line#"${line%%[![:space:]]*}"}"
+        local col="${trimmed%% *}"
+        [[ -n "$col" ]] && COLUMNS+=( "$col" )
+    done < <(lsblk -H 2>/dev/null)
+
+    if (( ${#COLUMNS[@]} == 0 )); then
+        COLUMNS=("NAME" "ALIGNMENT" "ID-LINK" "ID" "DISC-ALN" "DAX" "DISC-GRAN" "DISK-SEQ" "DISC-MAX" "DISC-ZERO" "FSAVAIL" "FSROOTS" "FSSIZE" "FSTYPE" "FSUSED" "FSUSE%" "FSVER" "GROUP" "HCTL" "HOTPLUG" "KNAME" "LABEL" "LOG-SEC" "MAJ:MIN" "MAJ" "MIN" "MIN-IO" "MODE" "MODEL" "MQ" "OPT-IO" "OWNER" "PARTFLAGS" "PARTLABEL" "PARTN" "PARTTYPE" "PARTTYPENAME" "PARTUUID" "PATH" "PHY-SEC" "PKNAME" "PTTYPE" "PTUUID" "RA" "RAND" "REV" "RM" "RO" "ROTA" "RQ-SIZE" "SCHED" "SERIAL" "SIZE" "START" "STATE" "SUBSYSTEMS" "MOUNTPOINT" "MOUNTPOINTS" "TRAN" "TYPE" "UUID" "VENDOR" "WSAME" "WWN" "ZONED" "ZONE-SZ" "ZONE-WGRAN" "ZONE-APP" "ZONE-NR" "ZONE-OMAX" "ZONE-AMAX")
+    fi
+}
+
+load_columns
+
+list_options() {
+    echo -e "\n\033[1;36m${MSG_COL_LIST_TITLE}\033[0m\n"
+    local idx=1
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        printf "\033[1;33m[%02d]\033[0m%s\n" "$idx" "$line"
+        ((idx++))
+    done < <(lsblk -H 2>/dev/null)
+    echo ""
+}
+
+show_help() {
+    lsblk -h
+    echo
+    printf '\033[1;36m'
+    printf "$MSG_HELP_TITLE" "$SCRIPT_NAME"
+    printf '\033[0m\n\n'
+
+    echo "$MSG_HELP_USAGE"
+    printf "$MSG_HELP_USAGE_LINE\n\n" "$SCRIPT_NAME"
+
+    echo "$MSG_HELP_COLS"
+    echo "$MSG_HELP_COLS_H"
+    echo "$MSG_HELP_COLS_H_DESC"
+    echo "$MSG_HELP_COLS_O"
+    echo "$MSG_HELP_COLS_O_DESC"
+    echo "$MSG_HELP_COLS_PRESET"
+    echo "$MSG_HELP_COLS_PRESET_DESC"
+    echo "        fs   : NAME,SIZE,FSTYPE,FSUSED,FSAVAIL,FSUSE%,LABEL,UUID,MOUNTPOINTS"
+    echo "        hw   : NAME,MODEL,SERIAL,TRAN,ROTA,SIZE,VENDOR,HCTL,WWN"
+    echo "        part : NAME,PATH,SIZE,TYPE,PTTYPE,PTUUID,PARTTYPE,PARTTYPENAME,PARTUUID,PARTLABEL"
+    echo "        all  : DEFAULT_OUTPUT"
+    echo "$MSG_HELP_COLS_JSON"
+    echo "$MSG_HELP_COLS_JSON_DESC"
+    echo
+
+    echo "$MSG_HELP_FILTER"
+    echo "$MSG_HELP_MAJ_LI"
+    echo "$MSG_HELP_MAJ_LI_DESC"
+    echo "$MSG_HELP_MAJ_I"
+    echo "$MSG_HELP_MAJ_I_DESC"
+    echo "$MSG_HELP_FIND"
+    echo "$MSG_HELP_FIND_DESC"
+    echo "$MSG_HELP_COMPACT"
+    echo "$MSG_HELP_COMPACT_DESC"
+    echo "$MSG_HELP_SUMMARY"
+    echo "$MSG_HELP_SUMMARY_DESC"
+    echo
+
+    echo "$MSG_HELP_VIEW"
+    echo "$MSG_HELP_VIEW_DEF"
+    echo "$MSG_HELP_VIEW_DEF_DESC"
+    echo "$MSG_HELP_GRID"
+    echo "$MSG_HELP_GRID_DESC"
+    echo "$MSG_HELP_GAP"
+    echo "$MSG_HELP_GAP_DESC"
+    echo "$MSG_HELP_COLOR"
+    echo "$MSG_HELP_COLOR_DESC"
+    echo
+
+    echo "$MSG_HELP_LANG"
+    echo "$MSG_HELP_LANG_OPT"
+    echo "$MSG_HELP_LANG_DESC"
+    echo "$MSG_HELP_DEPS_OPT"
+    echo "$MSG_HELP_DEPS_DESC"
+    echo
+
+    echo "$MSG_HELP_PAGER"
+    echo "$MSG_HELP_PAGER_OPT"
+    echo "$MSG_HELP_PAGER_TUI"
+    echo "$MSG_HELP_PAGER_MOST"
+    echo "$MSG_HELP_PAGER_LESS"
+    echo "$MSG_HELP_PAGER_NONE"
+    echo
+    echo "$MSG_HELP_TUI_KEYS"
+    echo "$MSG_HELP_KEY_UD"
+    echo "$MSG_HELP_KEY_LR"
+    echo "$MSG_HELP_KEY_PG"
+    echo "$MSG_HELP_KEY_HE"
+    echo "$MSG_HELP_KEY_FIND"
+    echo "$MSG_HELP_KEY_GRID"
+    echo "$MSG_HELP_KEY_COMP"
+    echo "$MSG_HELP_KEY_COL"
+    echo "$MSG_HELP_KEY_CP_CELL"
+    echo "$MSG_HELP_KEY_CP_ROW"
+    echo "$MSG_HELP_KEY_GAP"
+    echo "$MSG_HELP_KEY_QUIT"
+    echo
+
+    echo "$MSG_HELP_ORIG"
+    echo "$MSG_HELP_ORIG_DESC"
+    echo
+
+    echo "$MSG_HELP_EXAMPLES"
+    echo "  ${SCRIPT_NAME} -g -C --summary"
+    echo "  ${SCRIPT_NAME} --lang tr --preset fs -c -p less"
+    echo "  ${SCRIPT_NAME} -F ventoy -g"
+    echo "  ${SCRIPT_NAME} --check-deps"
+    echo "  ${SCRIPT_NAME} -J -o NAME,SIZE,TYPE /dev/sda"
+    echo
+}
+
+parse_column_input() {
+    local parsed_cols=()
+    local raw_tokens=()
+
+    for arg in "$@"; do
+        if [[ "$arg" =~ ^[0-9]+$ ]] && (( ${#arg} > 2 )); then
+            for (( i=0; i<${#arg}; i++ )); do
+                raw_tokens+=( "${arg:$i:1}" )
+            done
+        else
+            IFS=',' read -ra parts <<< "$arg"
+            for p in "${parts[@]}"; do
+                [[ -n "$p" ]] && raw_tokens+=( "$p" )
+            done
+        fi
+    done
+
+    for token in "${raw_tokens[@]}"; do
+        if [[ "$token" =~ ^[0-9]+$ ]]; then
+            local index=$((token - 1))
+            if (( index >= 0 && index < ${#COLUMNS[@]} )); then
+                parsed_cols+=( "${COLUMNS[$index]}" )
+            else
+                printf '\033[1;31m%s\033[0m ' "$MSG_ERR_PREFIX" >&2
+                printf "$MSG_ERR_INVALID_COL\n" "$token" "${#COLUMNS[@]}" >&2
+                exit 1
+            fi
+        else
+            parsed_cols+=( "$token" )
+        fi
+    done
+
+    (IFS=,; echo "${parsed_cols[*]}")
+}
+
+MAJORS=(
+    "8:${MSG_MAJ_8}"
+    "259:${MSG_MAJ_259}"
+    "179:${MSG_MAJ_179}"
+    "254:${MSG_MAJ_254}"
+    "7:${MSG_MAJ_7}"
+    "11:${MSG_MAJ_11}"
+    "252:${MSG_MAJ_252}"
+    "1:${MSG_MAJ_1}"
+    "9:${MSG_MAJ_9}"
+)
+
+list_majors() {
+    echo -e "\n\033[1;36m${MSG_MAJ_LIST_TITLE}\033[0m\n"
+    local idx=1
+    for item in "${MAJORS[@]}"; do
+        local maj="${item%%:*}"
+        local desc="${item#*:}"
+        printf "\033[1;33m[%02d]\033[0m \033[1;35mMajor %-4s\033[0m : %s\n" "$idx" "$maj" "$desc"
+        ((idx++))
+    done
+    echo ""
+}
+
+parse_major_input() {
+    local parsed_majors=()
+    local raw_tokens=()
+
+    for arg in "$@"; do
+        IFS=',' read -ra parts <<< "$arg"
+        for p in "${parts[@]}"; do
+            [[ -n "$p" ]] && raw_tokens+=( "$p" )
+        done
+    done
+
+    for token in "${raw_tokens[@]}"; do
+        if [[ "$token" =~ ^[0-9]+$ ]]; then
+            if (( token >= 1 && token <= ${#MAJORS[@]} )); then
+                local maj_def="${MAJORS[$((token - 1))]}"
+                parsed_majors+=( "${maj_def%%:*}" )
+            else
+                parsed_majors+=( "$token" )
+            fi
+        else
+            printf '\033[1;31m%s\033[0m ' "$MSG_ERR_PREFIX" >&2
+            printf "$MSG_ERR_INVALID_MAJ\n" "$token" >&2
+            exit 1
+        fi
+    done
+
+    (IFS=,; echo "${parsed_majors[*]}")
+}
+
+normalize_output() {
+    local input="$1"
+    local result=()
+    local has_name=0
+
+    IFS=',' read -ra cols <<< "$input"
+
+    for col in "${cols[@]}"; do
+        [[ -z "$col" ]] && continue
+        local already_in=0
+        for existing in "${result[@]}"; do
+            if [[ "$existing" == "$col" ]]; then
+                already_in=1
+                break
+            fi
+        done
+
+        if (( already_in == 0 )); then
+            result+=( "$col" )
+            if [[ "$col" == "NAME" ]]; then
+                has_name=1
+            fi
+        fi
+    done
+
+    if (( has_name == 0 )); then
+        result=( "NAME" "${result[@]}" )
+    fi
+
+    (IFS=,; echo "${result[*]}")
+}
+
+format_errors() {
+    while IFS= read -r err_line; do
+        if [[ "$err_line" == lsblk:\ * ]] && [[ "$err_line" != *"(No such block device)"* ]] && [[ "$err_line" != *"unknown column"* ]]; then
+            printf '%s (No such block device)\n' "$err_line" >&2
+        else
+            printf '%s\n' "$err_line" >&2
+        fi
+    done
+}
+
+# ==============================================================================
+# PYTHON UNIFIED RENDER & INTERACTIVE TUI ENGINE
+# ==============================================================================
+render_with_python() {
+    local json_file="$1"
+    local cols_csv="$2"
+    local mode="$3"
+    local grid="$4"
+    local gap="$5"
+    local compact="$6"
+    local color="$7"
+    local find_pat="$8"
+    local summary="$9"
+
+    python3 -c '
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+json_path = sys.argv[1]
+orig_cols = [c for c in sys.argv[2].split(",") if c]
+mode = sys.argv[3]
+grid_mode = (sys.argv[4] == "1")
+gap_size = int(sys.argv[5])
+compact_mode = (sys.argv[6] == "1")
+color_mode = (sys.argv[7] == "1")
+find_pattern = sys.argv[8]
+summary_mode = (sys.argv[9] == "1")
+
+M_INFO = os.environ.get("MSG_INFO_PREFIX", "[Info]")
+M_NO_MATCH = os.environ.get("MSG_NO_MATCH", "No block device matched \"%s\".")
+M_SUMMARY = os.environ.get("MSG_SUMMARY_FMT", "Summary: {disks} disk(s) | Total capacity: {cap} | Mounted: {mnt}")
+M_SEARCH = os.environ.get("MSG_TUI_SEARCH_PROMPT", "Search (empty = clear filter): ")
+M_TUI_NO_MATCH = os.environ.get("MSG_TUI_NO_MATCH", "No device matched \"{pat}\". Press / then Enter to clear.")
+M_MODE_GRID = os.environ.get("MSG_TUI_MODE_GRID", "GRID")
+M_MODE_NORMAL = os.environ.get("MSG_TUI_MODE_NORMAL", "NORMAL")
+M_STATUS_RIGHT = os.environ.get("MSG_TUI_STATUS_RIGHT", "Col {cur}/{total} | Mode: {mode} | Gap: {gap}")
+M_KEYS_BAR = os.environ.get("MSG_TUI_KEYS_BAR", " ↑↓:Row  ←→:Col  /:Find  g:Grid  b:Compact  r:Color  c:CopyCell  C:CopyRow  +/-:Gap  q:Quit ")
+M_FILTER_TAG = os.environ.get("MSG_TUI_FILTER_TAG", " Filter:\"{pat}\" |")
+M_CP_CELL = os.environ.get("MSG_TUI_COPIED_CELL", "Copied cell ({tool}): {val}")
+M_CP_ROW = os.environ.get("MSG_TUI_COPIED_ROW", "Copied full row ({tool})")
+M_CP_FAIL = os.environ.get("MSG_TUI_COPY_FAIL", "Clipboard copy failed")
+M_CELL_EMPTY = os.environ.get("MSG_TUI_CELL_EMPTY", "Cell {col} is empty")
+
+with open(json_path, "r", encoding="utf-8") as f:
+    raw = f.read().strip()
+
+if not raw:
+    sys.exit(0)
+
+data = json.loads(raw)
+devs_root = data.get("blockdevices") or []
+if not devs_root:
+    sys.exit(0)
+
+def format_val(v):
+    if isinstance(v, list):
+        items = [str(x) for x in v if x is not None and str(x) != ""]
+        return items if items else [""]
+    if isinstance(v, bool):
+        return ["1" if v else "0"]
+    if v is None:
+        return [""]
+    return [str(v)]
+
+def parse_size_bytes(val):
+    if not val:
+        return 0
+    s = str(val).strip().upper().replace(",", ".")
+    if s.isdigit():
+        return int(s)
+    m = re.match(r"^([0-9]+(?:\.[0-9]+)?)\s*([BKMGTPE]?)(?:I?B)?$", s)
+    if not m:
+        return 0
+    num = float(m.group(1))
+    unit = m.group(2)
+    mult = {"": 1, "B": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4, "P": 1024**5, "E": 1024**6}
+    return int(num * mult.get(unit, 1))
+
+def human_bytes(n):
+    units = ["B", "K", "M", "G", "T", "P", "E"]
+    v = float(n)
+    idx = 0
+    while v >= 1024.0 and idx < len(units) - 1:
+        v /= 1024.0
+        idx += 1
+    if idx == 0:
+        return f"{int(v)}B"
+    return f"{v:.1f}{units[idx]}"
+
+def compile_matcher(pat):
+    if not pat:
+        return None
+    try:
+        rx = re.compile(pat, re.IGNORECASE)
+        return lambda text: bool(rx.search(text))
+    except re.error:
+        low = pat.lower()
+        return lambda text: low in text.lower()
+
+def subtree_matches(node, matcher, cols):
+    if matcher is None:
+        return True
+    for c in cols:
+        vals = format_val(node.get(c.lower()))
+        for v in vals:
+            if v and matcher(v):
+                return True
+    for ch in (node.get("children") or []):
+        if subtree_matches(ch, matcher, cols):
+            return True
+    return False
+
+def is_node_mounted(node):
+    mps = node.get("mountpoints")
+    if isinstance(mps, list) and any(x for x in mps if x is not None and str(x).strip()):
+        return True
+    mp = node.get("mountpoint")
+    if mp is not None and str(mp).strip():
+        return True
+    return False
+
+def compute_summary(roots):
+    disk_count = 0
+    total_bytes = 0
+    mounted_count = 0
+
+    def visit(nodes):
+        nonlocal disk_count, total_bytes, mounted_count
+        for d in nodes:
+            dtype = str(d.get("type") or "").lower()
+            if dtype == "disk":
+                disk_count += 1
+                total_bytes += parse_size_bytes(d.get("size"))
+            if is_node_mounted(d):
+                mounted_count += 1
+            visit(d.get("children") or [])
+
+    visit(roots)
+    return M_SUMMARY.format(disks=disk_count, cap=human_bytes(total_bytes), mnt=mounted_count)
+
+def build_table(roots, cols, grid, gap, compact, pat):
+    matcher = compile_matcher(pat)
+    filtered = [d for d in roots if subtree_matches(d, matcher, cols)]
+
+    raw_rows = []
+    def walk(devs, prefix="", depth=0):
+        for i, d in enumerate(devs):
+            if depth == 0 and i > 0 and gap > 0:
+                for _ in range(gap):
+                    raw_rows.append({"spacer": True})
+
+            is_last = (i == len(devs) - 1)
+            if depth == 0:
+                branch = ""
+                child_prefix = ""
+            else:
+                branch = "└─" if is_last else "├─"
+                child_prefix = prefix + ("  " if is_last else "│ ")
+
+            vals = {c: format_val(d.get(c.lower())) for c in cols}
+            name_val = vals["NAME"][0]
+            vals["NAME"] = [f"{prefix}{branch}{name_val}"]
+
+            dtype = str(d.get("type") or "").lower()
+            mounted = is_node_mounted(d)
+
+            max_lines = max(len(vals[c]) for c in cols)
+            for line_idx in range(max_lines):
+                cells = {}
+                for c in cols:
+                    cells[c] = vals[c][line_idx] if line_idx < len(vals[c]) else ""
+                raw_rows.append({
+                    "spacer": False,
+                    "cells": cells,
+                    "is_cont": (line_idx > 0),
+                    "type": dtype,
+                    "mounted": mounted,
+                })
+
+            children = d.get("children") or []
+            if children:
+                walk(children, child_prefix, depth + 1)
+
+    walk(filtered)
+
+    active_cols = list(cols)
+    if compact:
+        kept = []
+        for c in cols:
+            if c == "NAME":
+                kept.append(c)
+                continue
+            has_any = any((not r["spacer"]) and bool(r["cells"].get(c, "")) for r in raw_rows)
+            if has_any:
+                kept.append(c)
+        active_cols = kept
+
+    widths = [len(c) for c in active_cols]
+    for r in raw_rows:
+        if r["spacer"]:
+            continue
+        is_cont = r["is_cont"]
+        for i, c in enumerate(active_cols):
+            val = r["cells"].get(c, "")
+            disp = val if val else ("" if (is_cont or not grid) else "-")
+            if len(disp) > widths[i]:
+                widths[i] = len(disp)
+
+    return filtered, active_cols, widths, raw_rows
+
+if mode == "static":
+    filtered, active_cols, widths, raw_rows = build_table(
+        devs_root, orig_cols, grid_mode, gap_size, compact_mode, find_pattern
+    )
+    if not raw_rows:
+        if find_pattern:
+            print(f"{M_INFO} " + (M_NO_MATCH % find_pattern), file=sys.stderr)
+        sys.exit(0)
+
+    sep = " │ " if grid_mode else "  "
+    spacer_line = sep.join(" " * widths[i] for i in range(len(active_cols))) if grid_mode else ""
+
+    RST = "\033[0m"
+    C_HDR = "\033[1;36m"
+    C_DISK = "\033[1;36m"
+    C_DM = "\033[35m"
+    C_MNT = "\033[32m"
+    C_LOOP = "\033[2m"
+
+    def row_ansi(r):
+        if not color_mode:
+            return "", ""
+        t = r["type"]
+        if t == "disk":
+            return C_DISK, RST
+        if t in ("dm", "lvm", "crypt", "raid", "linear", "mpath"):
+            return C_DM, RST
+        if r["mounted"]:
+            return C_MNT, RST
+        if t in ("loop", "rom"):
+            return C_LOOP, RST
+        return "", ""
+
+    header_str = sep.join(c.ljust(widths[i]) for i, c in enumerate(active_cols))
+    if color_mode:
+        print(f"{C_HDR}{header_str}{RST}")
+    else:
+        print(header_str)
+
+    if grid_mode:
+        print("─┼─".join("─" * widths[i] for i in range(len(active_cols))))
+
+    for r in raw_rows:
+        if r["spacer"]:
+            print(spacer_line)
+            continue
+        is_cont = r["is_cont"]
+        parts = []
+        for i, c in enumerate(active_cols):
+            val = r["cells"].get(c, "")
+            disp = val if val else ("" if (is_cont or not grid_mode) else "-")
+            parts.append(disp.ljust(widths[i]))
+        line_str = sep.join(parts)
+        pre, post = row_ansi(r)
+        print(f"{pre}{line_str}{post}")
+
+    if summary_mode:
+        sum_txt = compute_summary(filtered)
+        print()
+        if color_mode:
+            print(f"\033[1;33m{sum_txt}\033[0m")
+        else:
+            print(sum_txt)
+
+    sys.exit(0)
+
+import curses
+
+def run_tui(stdscr):
+    global grid_mode, gap_size, compact_mode, color_mode, find_pattern
+
+    curses.curs_set(0)
+    curses.use_default_colors()
+    stdscr.keypad(True)
+
+    has_256 = (curses.COLORS >= 256)
+    if has_256:
+        curses.init_pair(1, 51, -1)
+        curses.init_pair(2, 226, 232)
+        curses.init_pair(3, 255, 239)
+        curses.init_pair(4, 252, 235)
+        curses.init_pair(5, 51, 232)
+        curses.init_pair(6, 51, -1)
+        curses.init_pair(7, 177, -1)
+        curses.init_pair(8, 114, -1)
+        curses.init_pair(9, 244, -1)
+        curses.init_pair(10, 255, 236)
+    else:
+        curses.init_pair(1, curses.COLOR_CYAN, -1)
+        curses.init_pair(2, curses.COLOR_YELLOW, curses.COLOR_BLACK)
+        curses.init_pair(3, curses.COLOR_WHITE, curses.COLOR_BLUE)
+        curses.init_pair(4, curses.COLOR_WHITE, curses.COLOR_BLACK)
+        curses.init_pair(5, curses.COLOR_CYAN, curses.COLOR_BLACK)
+        curses.init_pair(6, curses.COLOR_CYAN, -1)
+        curses.init_pair(7, curses.COLOR_MAGENTA, -1)
+        curses.init_pair(8, curses.COLOR_GREEN, -1)
+        curses.init_pair(9, curses.COLOR_WHITE, -1)
+        curses.init_pair(10, curses.COLOR_WHITE, curses.COLOR_BLUE)
+
+    color_mode = True
+    cur_row = 0
+    cur_col = 0
+    scroll_y = 0
+    scroll_x = 0
+    status_msg = ""
+
+    def copy_to_clipboard(text):
+        cmds = []
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+            cmds.append(["wl-copy"])
+        if shutil.which("xclip"):
+            cmds.append(["xclip", "-selection", "clipboard"])
+        if shutil.which("xsel"):
+            cmds.append(["xsel", "--clipboard", "--input"])
+        if shutil.which("wl-copy") and ["wl-copy"] not in cmds:
+            cmds.append(["wl-copy"])
+        if shutil.which("pbcopy"):
+            cmds.append(["pbcopy"])
+
+        for cmd in cmds:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    input=text.encode("utf-8"),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                )
+                if proc.returncode == 0:
+                    return True, cmd[0]
+            except Exception:
+                pass
+
+        try:
+            b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+            sys.stdout.write(f"\033]52;c;{b64}\a")
+            sys.stdout.flush()
+            return True, "OSC52"
+        except Exception:
+            return False, "none"
+
+    def next_data_row(rows, start, direction):
+        n = len(rows)
+        if n == 0:
+            return 0
+        idx = max(0, min(n - 1, start))
+        while 0 <= idx < n and rows[idx]["spacer"]:
+            idx += direction
+        if 0 <= idx < n:
+            return idx
+        idx = max(0, min(n - 1, start))
+        while 0 <= idx < n and rows[idx]["spacer"]:
+            idx -= direction
+        return max(0, min(n - 1, idx))
+
+    def safe_add(y, x, text, attr, max_w):
+        if x >= max_w or y < 0 or not text:
+            return
+        if x < 0:
+            text = text[-x:]
+            x = 0
+        if not text:
+            return
+        avail = max_w - x
+        if avail <= 0:
+            return
+        try:
+            stdscr.addnstr(y, x, text, avail, attr)
+        except curses.error:
+            pass
+
+    def col_offsets(widths, sep_len):
+        offs = []
+        pos = 0
+        for w in widths:
+            offs.append(pos)
+            pos += w + sep_len
+        return offs, max(0, pos - sep_len)
+
+    def prompt_search(max_y, max_x):
+        curses.echo()
+        curses.curs_set(1)
+        try:
+            stdscr.move(max_y - 1, 0)
+            stdscr.clrtoeol()
+            stdscr.addnstr(max_y - 1, 0, M_SEARCH, max_x - 1, curses.color_pair(10) | curses.A_BOLD)
+            stdscr.refresh()
+            inp = stdscr.getstr(max_y - 1, min(len(M_SEARCH), max_x - 2), 80)
+            res = inp.decode("utf-8", errors="ignore").strip()
+        except Exception:
+            res = find_pattern
+        finally:
+            curses.noecho()
+            curses.curs_set(0)
+        return res
+
+    while True:
+        filtered, active_cols, widths, raw_rows = build_table(
+            devs_root, orig_cols, grid_mode, gap_size, compact_mode, find_pattern
+        )
+        sep = " │ " if grid_mode else "  "
+        sep_len = len(sep)
+        offs, _ = col_offsets(widths, sep_len)
+
+        cur_col = max(0, min(cur_col, len(active_cols) - 1)) if active_cols else 0
+        cur_row = next_data_row(raw_rows, min(cur_row, len(raw_rows) - 1), 1) if raw_rows else 0
+
+        max_y, max_x = stdscr.getmaxyx()
+        header_lines = 2 if grid_mode else 1
+        footer_lines = 2
+        body_h = max(1, max_y - header_lines - footer_lines)
+
+        if cur_row < scroll_y:
+            scroll_y = cur_row
+        elif cur_row >= scroll_y + body_h:
+            scroll_y = cur_row - body_h + 1
+        scroll_y = max(0, min(scroll_y, max(0, len(raw_rows) - body_h)))
+
+        if active_cols:
+            c_start = offs[cur_col]
+            c_end = c_start + widths[cur_col]
+            if c_start < scroll_x:
+                scroll_x = c_start
+            elif c_end > scroll_x + max_x:
+                scroll_x = max(0, c_end - max_x)
+
+        stdscr.erase()
+
+        for i, c in enumerate(active_cols):
+            x = offs[i] - scroll_x
+            cell_txt = c.ljust(widths[i])
+            h_attr = (curses.color_pair(2) if i == cur_col else curses.color_pair(1)) | curses.A_BOLD
+            safe_add(0, x, cell_txt, h_attr, max_x)
+            if i < len(active_cols) - 1:
+                safe_add(0, x + widths[i], sep, curses.color_pair(1), max_x)
+
+        if grid_mode and max_y > 2:
+            rule = "─┼─".join("─" * w for w in widths)
+            safe_add(1, -scroll_x, rule, curses.color_pair(9), max_x)
+
+        if not raw_rows:
+            safe_add(header_lines, 0, M_TUI_NO_MATCH.format(pat=find_pattern), curses.color_pair(2) | curses.A_BOLD, max_x)
+        else:
+            for row_i in range(scroll_y, min(len(raw_rows), scroll_y + body_h)):
+                y = header_lines + (row_i - scroll_y)
+                r = raw_rows[row_i]
+                is_sel = (row_i == cur_row)
+
+                if r["spacer"]:
+                    if grid_mode:
+                        for i in range(len(active_cols)):
+                            x = offs[i] - scroll_x
+                            col_attr = curses.color_pair(4) if i == cur_col else curses.A_NORMAL
+                            safe_add(y, x, " " * widths[i], col_attr, max_x)
+                            if i < len(active_cols) - 1:
+                                safe_add(y, x + widths[i], sep, curses.A_NORMAL, max_x)
+                    continue
+
+                if is_sel:
+                    safe_add(y, 0, " " * max_x, curses.color_pair(3), max_x)
+
+                base_attr = curses.A_NORMAL
+                if color_mode:
+                    t = r["type"]
+                    if t == "disk":
+                        base_attr = curses.color_pair(6) | curses.A_BOLD
+                    elif t in ("dm", "lvm", "crypt", "raid", "linear", "mpath"):
+                        base_attr = curses.color_pair(7)
+                    elif r["mounted"]:
+                        base_attr = curses.color_pair(8)
+                    elif t in ("loop", "rom"):
+                        base_attr = curses.color_pair(9) | curses.A_DIM
+
+                is_cont = r["is_cont"]
+                for i, c in enumerate(active_cols):
+                    x = offs[i] - scroll_x
+                    val = r["cells"].get(c, "")
+                    disp = val if val else ("" if (is_cont or not grid_mode) else "-")
+                    padded = disp.ljust(widths[i])
+
+                    if is_sel and i == cur_col:
+                        c_attr = curses.color_pair(5) | curses.A_BOLD
+                    elif is_sel:
+                        c_attr = curses.color_pair(3) | (curses.A_BOLD if r["type"] == "disk" else 0)
+                    elif i == cur_col:
+                        c_attr = curses.color_pair(4)
+                    else:
+                        c_attr = base_attr
+
+                    safe_add(y, x, padded, c_attr, max_x)
+                    if i < len(active_cols) - 1:
+                        sep_attr = curses.color_pair(3) if is_sel else curses.A_NORMAL
+                        safe_add(y, x + widths[i], sep, sep_attr, max_x)
+
+        status_y1 = max_y - 2
+        status_y2 = max_y - 1
+
+        if status_msg:
+            info_left = f" {status_msg} "
+        elif raw_rows and not raw_rows[cur_row]["spacer"] and active_cols:
+            col_name = active_cols[cur_col]
+            cell_val = raw_rows[cur_row]["cells"].get(col_name, "") or "-"
+            dev_name = raw_rows[cur_row]["cells"].get("NAME", "").strip()
+            info_left = f" [{dev_name}] {col_name}: {cell_val} "
+        else:
+            info_left = " lsblk_plus "
+
+        if summary_mode:
+            info_right = f" {compute_summary(filtered)} "
+        else:
+            mode_lbl = M_MODE_GRID if grid_mode else M_MODE_NORMAL
+            info_right = " " + M_STATUS_RIGHT.format(cur=cur_col + 1, total=max(1, len(active_cols)), mode=mode_lbl, gap=gap_size) + " "
+
+        bar1 = info_left
+        if len(bar1) + len(info_right) < max_x:
+            bar1 = bar1 + (" " * (max_x - len(bar1) - len(info_right))) + info_right
+        else:
+            bar1 = bar1.ljust(max_x)
+
+        keys_bar = M_KEYS_BAR
+        if find_pattern:
+            keys_bar = M_FILTER_TAG.format(pat=find_pattern) + keys_bar
+        keys_bar = keys_bar.ljust(max_x)
+
+        safe_add(status_y1, 0, bar1, curses.color_pair(10) | curses.A_BOLD, max_x)
+        safe_add(status_y2, 0, keys_bar, curses.color_pair(9), max_x)
+
+        stdscr.refresh()
+
+        ch = stdscr.getch()
+        status_msg = ""
+        if ch in (ord("q"), ord("Q"), 27):
+            break
+        elif ch in (curses.KEY_UP, ord("k")):
+            if raw_rows and cur_row > 0:
+                cur_row = next_data_row(raw_rows, cur_row - 1, -1)
+        elif ch in (curses.KEY_DOWN, ord("j")):
+            if raw_rows and cur_row < len(raw_rows) - 1:
+                cur_row = next_data_row(raw_rows, cur_row + 1, 1)
+        elif ch in (curses.KEY_LEFT, ord("h"), curses.KEY_BTAB):
+            if cur_col > 0:
+                cur_col -= 1
+        elif ch in (curses.KEY_RIGHT, ord("l"), 9):
+            if cur_col < len(active_cols) - 1:
+                cur_col += 1
+        elif ch == curses.KEY_PPAGE:
+            if raw_rows:
+                cur_row = next_data_row(raw_rows, max(0, cur_row - body_h), -1)
+        elif ch == curses.KEY_NPAGE:
+            if raw_rows:
+                cur_row = next_data_row(raw_rows, min(len(raw_rows) - 1, cur_row + body_h), 1)
+        elif ch == curses.KEY_HOME:
+            if raw_rows:
+                cur_row = next_data_row(raw_rows, 0, 1)
+        elif ch == curses.KEY_END:
+            if raw_rows:
+                cur_row = next_data_row(raw_rows, len(raw_rows) - 1, -1)
+        elif ch == ord("g"):
+            grid_mode = not grid_mode
+        elif ch == ord("b"):
+            compact_mode = not compact_mode
+        elif ch == ord("r"):
+            color_mode = not color_mode
+        elif ch == ord("c"):
+            if raw_rows and not raw_rows[cur_row]["spacer"] and active_cols:
+                col_name = active_cols[cur_col]
+                val = raw_rows[cur_row]["cells"].get(col_name, "")
+                if col_name == "NAME":
+                    val = re.sub(r"^[│├└─\s]+", "", val)
+                if val:
+                    ok, tool = copy_to_clipboard(val)
+                    status_msg = M_CP_CELL.format(tool=tool, val=val) if ok else M_CP_FAIL
+                else:
+                    status_msg = M_CELL_EMPTY.format(col=col_name)
+        elif ch == ord("C"):
+            if raw_rows and not raw_rows[cur_row]["spacer"] and active_cols:
+                row_parts = []
+                is_cont = raw_rows[cur_row]["is_cont"]
+                for i, c in enumerate(active_cols):
+                    val = raw_rows[cur_row]["cells"].get(c, "")
+                    disp = val if val else ("" if (is_cont or not grid_mode) else "-")
+                    row_parts.append(disp.ljust(widths[i]))
+                row_text = sep.join(row_parts).rstrip()
+                ok, tool = copy_to_clipboard(row_text)
+                status_msg = M_CP_ROW.format(tool=tool) if ok else M_CP_FAIL
+        elif ch in (ord("+"), ord("=")):
+            gap_size = min(5, gap_size + 1)
+        elif ch == ord("-"):
+            gap_size = max(0, gap_size - 1)
+        elif ch == ord("/"):
+            find_pattern = prompt_search(max_y, max_x)
+            cur_row = 0
+            scroll_y = 0
+
+curses.wrapper(run_tui)
+' "$json_file" "$cols_csv" "$mode" "$grid" "$gap" "$compact" "$color" "$find_pat" "$summary"
+}
+
+# ==============================================================================
+# DEFAULTS & ARGUMENT PARSING
+# ==============================================================================
+DEFAULT_OUTPUT="NAME,PATH,SIZE,TYPE,TRAN,ROTA,PTTYPE,PTUUID,PARTTYPE,PARTTYPENAME,PARTUUID,FSTYPE,LABEL,UUID,MOUNTPOINTS"
+PRESET_FS="NAME,SIZE,FSTYPE,FSUSED,FSAVAIL,FSUSE%,LABEL,UUID,MOUNTPOINTS"
+PRESET_HW="NAME,MODEL,SERIAL,TRAN,ROTA,SIZE,VENDOR,HCTL,WWN"
+PRESET_PART="NAME,PATH,SIZE,TYPE,PTTYPE,PTUUID,PARTTYPE,PARTTYPENAME,PARTUUID,PARTLABEL"
+
+CUSTOM_OUTPUT=""
+CUSTOM_INCLUDE=""
+PAGER_MODE="tui"
+GRID_MODE=0
+GRID_GAP=1
+COMPACT_MODE=0
+COLOR_MODE=0
+FIND_PATTERN=""
+SUMMARY_MODE=0
+EXTRA_ARGS=()
+
+while (( $# > 0 )); do
+    case "$1" in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        -H|-lo|--list-opt|--list-columns)
+            list_options
+            exit 0
+            ;;
+        -li|--list-majors)
+            list_majors
+            exit 0
+            ;;
+        --check-deps|--deps)
+            check_deps
+            exit $?
+            ;;
+        -L|--lang)
+            shift
+            if (( $# == 0 )); then
+                echo -e "\033[1;31m${MSG_ERR_PREFIX}\033[0m ${MSG_ERR_LANG_REQ}" >&2
+                exit 1
+            fi
+            shift
+            ;;
+        --lang=*)
+            shift
+            ;;
+        -g|--grid)
+            GRID_MODE=1
+            shift
+            ;;
+        --gap)
+            shift
+            if (( $# == 0 )) || ! [[ "$1" =~ ^[0-9]+$ ]]; then
+                echo -e "\033[1;31m${MSG_ERR_PREFIX}\033[0m ${MSG_ERR_GAP_REQ}" >&2
+                exit 1
+            fi
+            GRID_GAP="$1"
+            shift
+            ;;
+        -C|--compact)
+            COMPACT_MODE=1
+            shift
+            ;;
+        -c|--color)
+            COLOR_MODE=1
+            shift
+            ;;
+        --summary)
+            SUMMARY_MODE=1
+            shift
+            ;;
+        --preset)
+            shift
+            if (( $# == 0 )); then
+                echo -e "\033[1;31m${MSG_ERR_PREFIX}\033[0m ${MSG_ERR_PRESET_REQ}" >&2
+                exit 1
+            fi
+            case "$1" in
+                fs)   CUSTOM_OUTPUT="$PRESET_FS" ;;
+                hw)   CUSTOM_OUTPUT="$PRESET_HW" ;;
+                part) CUSTOM_OUTPUT="$PRESET_PART" ;;
+                all)  CUSTOM_OUTPUT="$DEFAULT_OUTPUT" ;;
+                *)
+                    printf '\033[1;31m%s\033[0m ' "$MSG_ERR_PREFIX" >&2
+                    printf "$MSG_ERR_PRESET_INV\n" "$1" >&2
+                    exit 1
+                    ;;
+            esac
+            shift
+            ;;
+        -F|--find)
+            shift
+            if (( $# == 0 )); then
+                echo -e "\033[1;31m${MSG_ERR_PREFIX}\033[0m ${MSG_ERR_FIND_REQ}" >&2
+                exit 1
+            fi
+            FIND_PATTERN="$1"
+            shift
+            ;;
+        -p|--pager)
+            shift
+            if (( $# == 0 )) || [[ "$1" == -* ]] || [[ "$1" == /* ]]; then
+                PAGER_MODE="tui"
+            else
+                case "$1" in
+                    tui|most|less|none)
+                        PAGER_MODE="$1"
+                        shift
+                        ;;
+                    *)
+                        printf '\033[1;31m%s\033[0m ' "$MSG_ERR_PREFIX" >&2
+                        printf "$MSG_ERR_PAGER_INV\n" "$1" >&2
+                        echo "$MSG_ERR_PAGER_VALS" >&2
+                        exit 1
+                        ;;
+                esac
+            fi
+            ;;
+        -o|--output)
+            shift
+            if (( $# == 0 )); then
+                echo -e "\033[1;31m${MSG_ERR_PREFIX}\033[0m ${MSG_ERR_O_REQ}" >&2
+                exit 1
+            fi
+            output_args=()
+            while (( $# > 0 )) && [[ "$1" != -* ]] && [[ "$1" != /* ]]; do
+                output_args+=( "$1" )
+                shift
+            done
+            CUSTOM_OUTPUT=$(parse_column_input "${output_args[@]}")
+            ;;
+        -I|--include)
+            shift
+            if (( $# == 0 )); then
+                echo -e "\033[1;31m${MSG_ERR_PREFIX}\033[0m ${MSG_ERR_I_REQ}" >&2
+                exit 1
+            fi
+            include_args=()
+            while (( $# > 0 )) && [[ "$1" != -* ]] && [[ "$1" != /* ]]; do
+                include_args+=( "$1" )
+                shift
+            done
+            CUSTOM_INCLUDE=$(parse_major_input "${include_args[@]}")
+            ;;
+        *)
+            EXTRA_ARGS+=( "$1" )
+            shift
+            ;;
+    esac
+done
+
+TARGET_OUTPUT=$(normalize_output "${CUSTOM_OUTPUT:-$DEFAULT_OUTPUT}")
+
+LSBLK_FLAGS=()
+if [[ -n "$CUSTOM_INCLUDE" ]]; then
+    LSBLK_FLAGS+=( -I "$CUSTOM_INCLUDE" )
+fi
+if (( ${#EXTRA_ARGS[@]} > 0 )); then
+    LSBLK_FLAGS+=( "${EXTRA_ARGS[@]}" )
+fi
+
+USER_SET_FORMAT=0
+for arg in "${EXTRA_ARGS[@]}"; do
+    case "$arg" in
+        -J|--json|-P|--pairs|-r|--raw|-n|--noheadings|-w|--width|-w*|--width=*)
+            USER_SET_FORMAT=1
+            ;;
+    esac
+done
+
+# ==============================================================================
+# EXECUTION
+# ==============================================================================
+TMP_OUT=$(mktemp)
+TMP_ERR=$(mktemp)
+TMP_JSON=$(mktemp)
+trap 'rm -f "$TMP_OUT" "$TMP_ERR" "$TMP_JSON"' EXIT
+
+if (( USER_SET_FORMAT == 1 )) || ! command -v python3 >/dev/null 2>&1; then
+    lsblk -o "$TARGET_OUTPUT" "${LSBLK_FLAGS[@]}" >"$TMP_OUT" 2>"$TMP_ERR"
+    EXIT_CODE=$?
+
+    [[ -s "$TMP_ERR" ]] && format_errors <"$TMP_ERR"
+    [[ ! -s "$TMP_OUT" ]] && exit "$EXIT_CODE"
+
+    if [ -t 1 ]; then
+        case "$PAGER_MODE" in
+            most)
+                if command -v most >/dev/null 2>&1; then most <"$TMP_OUT"
+                elif command -v less >/dev/null 2>&1; then less -SRFX <"$TMP_OUT"
+                else cat "$TMP_OUT"; fi
+                ;;
+            less|tui)
+                if command -v less >/dev/null 2>&1; then less -SRFX <"$TMP_OUT"
+                else cat "$TMP_OUT"; fi
+                ;;
+            none|*)
+                cat "$TMP_OUT"
+                ;;
+        esac
+    else
+        cat "$TMP_OUT"
+    fi
+    exit "$EXIT_CODE"
+fi
+
+lsblk -J -o "$TARGET_OUTPUT" "${LSBLK_FLAGS[@]}" >"$TMP_JSON" 2>"$TMP_ERR"
+EXIT_CODE=$?
+
+[[ -s "$TMP_ERR" ]] && format_errors <"$TMP_ERR"
+
+HAS_DEVICES=$(python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print("1" if d.get("blockdevices") else "0")
+except Exception:
+    print("0")
+' "$TMP_JSON")
+
+if [[ "$HAS_DEVICES" != "1" ]]; then
+    exit "$EXIT_CODE"
+fi
+
+if [ -t 1 ] && [ -t 0 ] && [[ "$PAGER_MODE" == "tui" ]]; then
+    if python3 -c 'import curses' >/dev/null 2>&1; then
+        render_with_python "$TMP_JSON" "$TARGET_OUTPUT" "tui" "$GRID_MODE" "$GRID_GAP" "$COMPACT_MODE" "$COLOR_MODE" "$FIND_PATTERN" "$SUMMARY_MODE"
+        exit "$EXIT_CODE"
+    else
+        echo -e "\033[1;33m${MSG_WARN_PREFIX}\033[0m ${MSG_WARN_NO_CURSES}" >&2
+        PAGER_MODE="less"
+    fi
+fi
+
+render_with_python "$TMP_JSON" "$TARGET_OUTPUT" "static" "$GRID_MODE" "$GRID_GAP" "$COMPACT_MODE" "$COLOR_MODE" "$FIND_PATTERN" "$SUMMARY_MODE" >"$TMP_OUT"
+
+[[ ! -s "$TMP_OUT" ]] && exit "$EXIT_CODE"
+
+if [ -t 1 ]; then
+    case "$PAGER_MODE" in
+        most)
+            if command -v most >/dev/null 2>&1; then
+                most <"$TMP_OUT"
+            elif command -v less >/dev/null 2>&1; then
+                echo -e "\033[1;33m${MSG_WARN_PREFIX}\033[0m ${MSG_WARN_NO_MOST}" >&2
+                less -SRFX <"$TMP_OUT"
+            else
+                cat "$TMP_OUT"
+            fi
+            ;;
+        less|tui)
+            if command -v less >/dev/null 2>&1; then
+                less -SRFX <"$TMP_OUT"
+            else
+                cat "$TMP_OUT"
+            fi
+            ;;
+        none|*)
+            cat "$TMP_OUT"
+            ;;
+    esac
+else
+    cat "$TMP_OUT"
+fi
+
+exit "$EXIT_CODE"
