@@ -20,7 +20,9 @@ SRC_LOCALES="${SCRIPT_DIR}/locales"
 
 ACTION=""
 SCOPE=""
-INSTALL_LANG="${LSBLK_PLUS_LANG:-en}"
+LANG_ARG=""
+UI_LANG="${LSBLK_PLUS_LANG:-en}"
+SELECTED_LANGS=()
 
 # ------------------------------------------------------------------------------
 # Multi-Distro & Package Manager Detection
@@ -155,8 +157,8 @@ format_install_cmd() {
 # Minimal i18n for installer (default: en)
 # ------------------------------------------------------------------------------
 load_installer_strings() {
-    if [[ "$INSTALL_LANG" == "tr" ]]; then
-        I_USAGE="Kullanım: $0 <install|status|uninstall> [--user|--system] [-L|--lang en|tr|jp|cn|ko]"
+    if [[ "$UI_LANG" == "tr" ]]; then
+        I_USAGE="Kullanım: $0 <install|status|uninstall> [--user|--system] [-L|--lang en,tr|all]"
         I_ERR_SRC="Kaynak dosyalar bulunamadı (lsblk_plus veya locales/)."
         I_ERR_REQ="Zorunlu bağımlılık (lsblk) eksik; kurulum iptal edildi."
         I_INSTALLING="lsblk_plus kuruluyor"
@@ -180,7 +182,7 @@ load_installer_strings() {
         I_REQ_HINT="Zorunlu paketi kurmak için"
         I_NEED_ROOT="Uyarı: --system kurulumu için root (sudo) yetkisi gerekebilir."
     else
-        I_USAGE="Usage: $0 <install|status|uninstall> [--user|--system] [-L|--lang en|tr|jp|cn|ko]"
+        I_USAGE="Usage: $0 <install|status|uninstall> [--user|--system] [-L|--lang en,tr|all]"
         I_ERR_SRC="Source files not found (lsblk_plus or locales/)."
         I_ERR_REQ="Required dependency (lsblk) is missing; installation aborted."
         I_INSTALLING="Installing lsblk_plus"
@@ -223,10 +225,15 @@ while (( $# > 0 )); do
             ;;
         -L|--lang)
             shift
-            [[ $# -gt 0 ]] && INSTALL_LANG="$1" && shift
+            if [[ $# -eq 0 ]]; then
+                echo -e "\033[1;31m[Error]\033[0m --lang requires a language code or comma-separated list (e.g. en,tr or all)." >&2
+                exit 1
+            fi
+            LANG_ARG="$1"
+            shift
             ;;
         --lang=*)
-            INSTALL_LANG="${1#--lang=}"
+            LANG_ARG="${1#--lang=}"
             shift
             ;;
         -h|--help)
@@ -243,6 +250,70 @@ while (( $# > 0 )); do
     esac
 done
 
+normalize_lang_code() {
+    case "$1" in
+        en|en_*)      echo "en" ;;
+        tr|tr_TR*)    echo "tr" ;;
+        jp|ja|ja_JP*) echo "jp" ;;
+        cn|zh|zh_CN*) echo "cn" ;;
+        ko|kr|ko_KR*) echo "ko" ;;
+        all)          echo "all" ;;
+        *)            echo "" ;;
+    esac
+}
+
+parse_lang_selection() {
+    local raw="${LANG_ARG:-}"
+    if [[ -z "$raw" ]]; then
+        local norm_env
+        norm_env="$(normalize_lang_code "$UI_LANG")"
+        [[ -n "$norm_env" && "$norm_env" != "all" ]] && UI_LANG="$norm_env" || UI_LANG="en"
+        SELECTED_LANGS=("all")
+        return 0
+    fi
+
+    local IFS=","
+    local tokens=()
+    read -r -a tokens <<< "$raw"
+    local first_ui=""
+    local has_all=0
+    local tok norm
+
+    for tok in "${tokens[@]}"; do
+        tok="${tok// /}"
+        [[ -z "$tok" ]] && continue
+        norm="$(normalize_lang_code "$tok")"
+        if [[ -z "$norm" ]]; then
+            echo -e "\033[1;31m[Error]\033[0m Unsupported language: ${tok} (available: en, tr, jp, cn, ko, all)" >&2
+            exit 1
+        fi
+        if [[ "$norm" == "all" ]]; then
+            has_all=1
+        else
+            [[ -z "$first_ui" ]] && first_ui="$norm"
+            local dup=0 existing
+            for existing in "${SELECTED_LANGS[@]}"; do
+                [[ "$existing" == "$norm" ]] && dup=1 && break
+            done
+            (( dup == 0 )) && SELECTED_LANGS+=("$norm")
+        fi
+    done
+
+    if (( has_all == 1 || ${#SELECTED_LANGS[@]} == 0 )); then
+        SELECTED_LANGS=("all")
+    else
+        # Always include en as base fallback locale required by lsblk_plus
+        local has_en=0 existing
+        for existing in "${SELECTED_LANGS[@]}"; do
+            [[ "$existing" == "en" ]] && has_en=1 && break
+        done
+        (( has_en == 0 )) && SELECTED_LANGS=("en" "${SELECTED_LANGS[@]}")
+    fi
+
+    UI_LANG="${first_ui:-en}"
+}
+
+parse_lang_selection
 detect_distro
 load_installer_strings
 
@@ -292,7 +363,8 @@ do_install() {
     fi
 
     # 1. Check third-party dependencies using lsblk_plus itself
-    if ! bash "$SRC_BIN" --lang "$INSTALL_LANG" --check-deps; then
+    bash "$SRC_BIN" --lang "$UI_LANG" --check-deps || true
+    if ! command -v lsblk >/dev/null 2>&1; then
         local req_pkg
         req_pkg="$(pkg_name_for lsblk)"
         echo -e "\033[1;31m[Error]\033[0m ${I_ERR_REQ}" >&2
@@ -330,9 +402,19 @@ do_install() {
     echo -e "\033[1;36m${I_INSTALLING} (${SCOPE})...\033[0m"
     mkdir -p "$TARGET_BIN_DIR" "$TARGET_LOCALES" || exit 1
     copy_file_mode 0755 "$SRC_BIN" "$TARGET_BIN" || exit 1
-    for lang_file in "${SRC_LOCALES}"/*.lang; do
-        [[ -f "$lang_file" ]] && copy_file_mode 0644 "$lang_file" "${TARGET_LOCALES}/$(basename "$lang_file")"
-    done
+    if [[ "${SELECTED_LANGS[0]}" == "all" ]]; then
+        for lang_file in "${SRC_LOCALES}"/*.lang; do
+            [[ -f "$lang_file" ]] && copy_file_mode 0644 "$lang_file" "${TARGET_LOCALES}/$(basename "$lang_file")"
+        done
+    else
+        rm -f "${TARGET_LOCALES}"/*.lang
+        local lc
+        for lc in "${SELECTED_LANGS[@]}"; do
+            if [[ -f "${SRC_LOCALES}/${lc}.lang" ]]; then
+                copy_file_mode 0644 "${SRC_LOCALES}/${lc}.lang" "${TARGET_LOCALES}/${lc}.lang"
+            fi
+        done
+    fi
 
     echo -e "\033[1;32m${I_INSTALLED_OK}\033[0m"
     echo "  -> ${TARGET_BIN}"
@@ -375,9 +457,9 @@ do_status() {
     fi
 
     if [[ -x "$TARGET_BIN" ]]; then
-        "$TARGET_BIN" --lang "$INSTALL_LANG" --check-deps
+        "$TARGET_BIN" --lang "$UI_LANG" --check-deps
     elif [[ -f "$SRC_BIN" ]]; then
-        bash "$SRC_BIN" --lang "$INSTALL_LANG" --check-deps
+        bash "$SRC_BIN" --lang "$UI_LANG" --check-deps
     fi
 }
 

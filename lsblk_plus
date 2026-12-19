@@ -5,6 +5,7 @@
 SCRIPT_NAME="$(basename "$0")"
 SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+APP_VERSION="v1.1.2"
 
 # ==============================================================================
 # I18N / LOCALE LOADER (Default: en | Override: LSBLK_PLUS_LANG or --lang)
@@ -102,6 +103,7 @@ load_builtin_en_defaults() {
     MSG_HELP_KEY_PG="      PgUp/PgDn      : Page up/down"
     MSG_HELP_KEY_HE="      Home/End       : First/last row"
     MSG_HELP_KEY_FIND="      /              : Live search (empty + Enter = clear)"
+    MSG_HELP_KEY_ALL="      a              : Clear active filter and show all devices"
     MSG_HELP_KEY_GRID="      g              : Toggle Grid / Normal view"
     MSG_HELP_KEY_COMP="      b              : Toggle hide/show empty columns (compact)"
     MSG_HELP_KEY_COL="      r              : Toggle row colors"
@@ -133,11 +135,12 @@ load_builtin_en_defaults() {
     MSG_NO_MATCH="No block device matched \"%s\"."
     MSG_SUMMARY_FMT="Summary: {disks} disk(s) | Total capacity: {cap} | Mounted: {mnt}"
     MSG_TUI_SEARCH_PROMPT="Search (empty = clear filter): "
-    MSG_TUI_NO_MATCH="No device matched \"{pat}\". Press / then Enter to clear."
+    MSG_TUI_NO_MATCH="No device matched \"{pat}\". Press a to show all (or / to search)."
     MSG_TUI_MODE_GRID="GRID"
     MSG_TUI_MODE_NORMAL="NORMAL"
     MSG_TUI_STATUS_RIGHT="Col {cur}/{total} | Mode: {mode} | Gap: {gap}"
-    MSG_TUI_KEYS_BAR=" ↑↓:Row  ←→:Col  /:Find  g:Grid  b:Compact  r:Color  c:CopyCell  C:CopyRow  +/-:Gap  q:Quit "
+    MSG_TUI_KEYS_BAR=" ↑↓:Row  ←→:Col  /:Find  a:All  g:Grid  b:Compact  r:Color  c:CopyCell  C:CopyRow  +/-:Gap  q:Quit "
+    MSG_TUI_FILTER_CLEARED="Filter cleared (all devices)"
     MSG_TUI_FILTER_TAG=" Filter:\"{pat}\" |"
     MSG_TUI_COPIED_CELL="Copied cell ({tool}): {val}"
     MSG_TUI_COPIED_ROW="Copied full row ({tool})"
@@ -212,7 +215,7 @@ load_locale() {
     export MSG_INFO_PREFIX MSG_NO_MATCH MSG_SUMMARY_FMT \
            MSG_TUI_SEARCH_PROMPT MSG_TUI_NO_MATCH MSG_TUI_MODE_GRID \
            MSG_TUI_MODE_NORMAL MSG_TUI_STATUS_RIGHT MSG_TUI_KEYS_BAR \
-           MSG_TUI_FILTER_TAG MSG_TUI_COPIED_CELL MSG_TUI_COPIED_ROW \
+           MSG_TUI_FILTER_TAG MSG_TUI_FILTER_CLEARED MSG_TUI_COPIED_CELL MSG_TUI_COPIED_ROW \
            MSG_TUI_COPY_FAIL MSG_TUI_CELL_EMPTY \
            MSG_ERR_PREFIX MSG_CFG_SAVED MSG_CFG_LIST_TITLE MSG_CFG_EMPTY \
            MSG_CFG_VALID MSG_CFG_INVALID MSG_CFG_BAD_JSON MSG_CFG_BAD_SCHEMA \
@@ -645,9 +648,21 @@ print(",".join(clean))
 show_help() {
     lsblk -h
     echo
-    printf '\033[1;36m'
-    printf "$MSG_HELP_TITLE" "$SCRIPT_NAME"
-    printf '\033[0m\n\n'
+    local title_str ver_str term_w tw pad
+    printf -v title_str "$MSG_HELP_TITLE" "$SCRIPT_NAME"
+    ver_str="[${APP_VERSION}]"
+    term_w=78
+    if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
+        tw="$(tput cols 2>/dev/null || echo 78)"
+        if [[ "$tw" =~ ^[0-9]+$ ]] && (( tw >= 40 && tw <= 120 )); then
+            term_w="$tw"
+        elif [[ "$tw" =~ ^[0-9]+$ ]] && (( tw > 120 )); then
+            term_w=100
+        fi
+    fi
+    pad=$(( term_w - ${#title_str} - ${#ver_str} ))
+    (( pad < 2 )) && pad=2
+    printf '\033[1;36m%s%*s\033[1;33m%s\033[0m\n\n' "$title_str" "$pad" "" "$ver_str"
 
     echo "$MSG_HELP_USAGE"
     printf "$MSG_HELP_USAGE_LINE\n\n" "$SCRIPT_NAME"
@@ -718,6 +733,7 @@ show_help() {
     echo "$MSG_HELP_KEY_PG"
     echo "$MSG_HELP_KEY_HE"
     echo "$MSG_HELP_KEY_FIND"
+    echo "$MSG_HELP_KEY_ALL"
     echo "$MSG_HELP_KEY_GRID"
     echo "$MSG_HELP_KEY_COMP"
     echo "$MSG_HELP_KEY_COL"
@@ -914,6 +930,7 @@ M_MODE_NORMAL = os.environ.get("MSG_TUI_MODE_NORMAL", "NORMAL")
 M_STATUS_RIGHT = os.environ.get("MSG_TUI_STATUS_RIGHT", "Col {cur}/{total} | Mode: {mode} | Gap: {gap}")
 M_KEYS_BAR = os.environ.get("MSG_TUI_KEYS_BAR", " ↑↓:Row  ←→:Col  /:Find  g:Grid  b:Compact  r:Color  c:CopyCell  C:CopyRow  +/-:Gap  q:Quit ")
 M_FILTER_TAG = os.environ.get("MSG_TUI_FILTER_TAG", " Filter:\"{pat}\" |")
+M_FILTER_CLEARED = os.environ.get("MSG_TUI_FILTER_CLEARED", "Filter cleared (all devices)")
 M_CP_CELL = os.environ.get("MSG_TUI_COPIED_CELL", "Copied cell ({tool}): {val}")
 M_CP_ROW = os.environ.get("MSG_TUI_COPIED_ROW", "Copied full row ({tool})")
 M_CP_FAIL = os.environ.get("MSG_TUI_COPY_FAIL", "Clipboard copy failed")
@@ -1538,6 +1555,12 @@ def run_tui(stdscr):
             find_pattern = prompt_search(max_y, max_x)
             cur_row = 0
             scroll_y = 0
+        elif ch in (ord("a"), ord("A")):
+            if find_pattern:
+                find_pattern = ""
+                cur_row = 0
+                scroll_y = 0
+                status_msg = M_FILTER_CLEARED
 
 curses.wrapper(run_tui)
 ' "$json_file" "$cols_csv" "$mode" "$grid" "$gap" "$compact" "$color" "$find_pat" "$summary"
